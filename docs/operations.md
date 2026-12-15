@@ -195,7 +195,7 @@ architectures. Regenerate with `uv pip compile pyproject.toml --extra refresh
 --universal --python-version 3.11 --generate-hashes --output-file requirements.txt`;
 use `--upgrade-package NAME` for deliberate updates. Build dependencies are
 constrained separately in `build-constraints.txt`. CI uses Node 24 and Python
-3.11.17, audits npm, and runs the existing tests and non-root container smoke test.
+3.11.18, audits npm, and runs the existing tests and non-root container smoke test.
 The security workflow audits dependencies and scans both published image
 architectures weekly. Debian findings without a vendor fix remain visible but
 do not fail the fixed-vulnerability gate.
