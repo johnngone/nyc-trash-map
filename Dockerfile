@@ -14,7 +14,7 @@ ENV VITE_BASEMAP_TILEJSON_URL=$VITE_BASEMAP_TILEJSON_URL
 RUN npm run build
 
 # Run FastAPI and serve the compiled frontend from the same container.
-FROM python:3.11.18-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+FROM python:3.15.3-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 WORKDIR /app
 ARG APP_VERSION
 LABEL org.opencontainers.image.source="https://github.com/johnngone/nyc-trash-map"
