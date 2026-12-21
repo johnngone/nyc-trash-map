@@ -5,6 +5,11 @@ on:
     types:
       - published
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      rebuild-debian:
+        type: boolean
+        required: true
 
 concurrency:
   group: nyc-trash-map-container-publish
@@ -20,8 +25,41 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Select source and image tags
+        if: github.event_name == 'release' || inputs.rebuild-debian
+        id: release-tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          publish_latest=true
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            tag="$EVENT_TAG"
+            image_tag="$tag"
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              publish_latest=false
+            fi
+          else
+            tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+            image_tag="$tag-debian.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
+            echo "::error::Expected a versioned GitHub release tag."
+            exit 1
+          fi
+          {
+            echo "checkout=refs/tags/$tag"
+            echo "version=${tag#v}"
+            echo "image-tag=$image_tag"
+            echo "latest=$publish_latest"
+          } >> "$GITHUB_OUTPUT"
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.release-tags.outputs.checkout || github.sha }}
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
@@ -41,6 +79,9 @@ jobs:
           node-version: '24'
       - name: Install frontend dependencies
         run: npm ci
+        working-directory: frontend
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=moderate
         working-directory: frontend
       - name: Run frontend test suite
         run: npm test
@@ -67,40 +108,23 @@ jobs:
       - name: Smoke-test standalone image
         run: bash scripts/smoke_container.sh nyc-trash-map:ci nyc-trash-map-publish-test
       - name: Set up QEMU for ARM64 builds
-        if: github.event_name == 'release'
+        if: steps.release-tags.outputs.image-tag != ''
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
       - name: Set up Docker Buildx
-        if: github.event_name == 'release'
+        if: steps.release-tags.outputs.image-tag != ''
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Log in to GHCR
-        if: github.event_name == 'release'
+        if: steps.release-tags.outputs.image-tag != ''
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Prepare release image tags
-        id: release-tags
-        if: github.event_name == 'release'
-        shell: bash
-        env:
-          IS_PRERELEASE: ${{ github.event.release.prerelease }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          {
-            echo "version=${RELEASE_TAG#v}"
-            echo 'tags<<EOF'
-            echo "${IMAGE}:${RELEASE_TAG}"
-            if [[ "${IS_PRERELEASE}" == "false" ]]; then
-              echo "${IMAGE}:latest"
-            fi
-            echo 'EOF'
-          } >>"${GITHUB_OUTPUT}"
-      - name: Publish AMD64 and ARM64 release image
-        if: github.event_name == 'release'
+      - name: Build and upload the multi-platform image by digest
+        id: candidate
+        if: steps.release-tags.outputs.image-tag != ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -108,18 +132,49 @@ jobs:
           # Refresh Debian security updates even when application sources are unchanged.
           no-cache: true
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.release-tags.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             APP_VERSION=${{ steps.release-tags.outputs.version }}
-      - name: Verify published image platforms
-        if: github.event_name == 'release'
+      - name: Audit candidate AMD64 image
+        if: steps.release-tags.outputs.image-tag != ''
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          version: v0.76.1
+          image-ref: ${{ env.IMAGE }}@${{ steps.candidate.outputs.digest }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Audit candidate ARM64 image
+        if: steps.release-tags.outputs.image-tag != ''
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          version: v0.76.1
+          image-ref: ${{ env.IMAGE }}@${{ steps.candidate.outputs.digest }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Verify platforms and publish image tags
+        if: steps.release-tags.outputs.image-tag != ''
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DIGEST: ${{ steps.candidate.outputs.digest }}
+          IMAGE_TAG: ${{ steps.release-tags.outputs.image-tag }}
+          PUBLISH_LATEST: ${{ steps.release-tags.outputs.latest }}
         run: |
           set -euo pipefail
-          inspect_output="$(docker buildx imagetools inspect "${IMAGE}:${RELEASE_TAG}")"
-          printf '%s\n' "${inspect_output}"
-          grep -Eq 'Platform:[[:space:]]+linux/amd64' <<<"${inspect_output}"
-          grep -Eq 'Platform:[[:space:]]+linux/arm64' <<<"${inspect_output}"
+          candidate="$IMAGE@$DIGEST"
+          docker buildx imagetools inspect --raw "$candidate" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture] |
+            index("amd64") != null and index("arm64") != null
+          '
+          tags=(--tag "$IMAGE:$IMAGE_TAG")
+          if [[ "$PUBLISH_LATEST" == "true" ]]; then
+            tags+=(--tag "$IMAGE:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$candidate"

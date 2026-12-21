@@ -197,8 +197,14 @@ use `--upgrade-package NAME` for deliberate updates. Build dependencies are
 constrained separately in `build-constraints.txt`. CI uses Node 24 and Python
 3.11.18, audits npm, and runs the existing tests and non-root container smoke test.
 The security workflow audits dependencies and scans both published image
-architectures weekly. Debian findings without a vendor fix remain visible but
-do not fail the fixed-vulnerability gate.
+architectures weekly. If the image findings are confined to Debian packages and
+the source audit passes, it rebuilds the latest stable GitHub release with
+current Debian updates. The rebuilt image is tested and scanned on AMD64 and
+ARM64 before it receives a unique `v<version>-debian.<run>.<attempt>` tag
+and replaces `latest`. The original version tag stays available for rollback.
+The manual security audit also has a rebuild option. The vulnerability gate
+requires a vendor fix, and Dependabot opens security PRs for supported source
+dependencies.
 
 The runtime image contains compiled frontend assets, backend source, and an
 explicit allowlist of refresh/recovery scripts. Test fixtures, research probes,

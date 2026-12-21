@@ -1,7 +1,7 @@
 {
   "name": "nyc-trash-map-frontend",
   "private": true,
-  "version": "1.0.8",
+  "version": "1.0.9",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -20,7 +20,7 @@
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.6.0",
     "typescript": "^5.8.3",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vitest": "4.1.12"
   },
   "allowScripts": {

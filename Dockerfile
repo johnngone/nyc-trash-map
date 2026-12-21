@@ -31,7 +31,7 @@ COPY --from=frontend-build /app/frontend/dist ./frontend-dist
 # Installation tools and their vendored libraries are removed after installation.
 RUN --mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt \
     apt-get update \
-    && apt-get upgrade -y \
+    && apt-get upgrade -y --with-new-pkgs \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --no-cache-dir --upgrade pip==26.2.2 setuptools==84.1.0 wheel==0.46.3 \
     && python -m pip install --no-cache-dir --no-compile --require-hashes -r /tmp/requirements.txt \

@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: '23 9 * * 1'
   workflow_dispatch:
+    inputs:
+      rebuild-debian:
+        description: Rebuild the latest stable release with current Debian packages
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,19 +36,67 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
   published-image:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        platform: [linux/amd64, linux/arm64]
+    outputs:
+      debian-fix: ${{ steps.findings.outputs.debian-fix }}
+    env:
+      IMAGE: ghcr.io/johnngone/nyc-trash-map:latest
     steps:
-      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+      - name: Scan the published AMD64 image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         env:
-          TRIVY_PLATFORM: ${{ matrix.platform }}
+          TRIVY_PLATFORM: linux/amd64
         with:
           version: v0.76.1
-          image-ref: ghcr.io/johnngone/nyc-trash-map:latest
+          image-ref: ${{ env.IMAGE }}
           scanners: vuln
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          exit-code: '1'
+          format: json
+          output: amd64.json
+          exit-code: '0'
+      - name: Scan the published ARM64 image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          version: v0.76.1
+          image-ref: ${{ env.IMAGE }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: json
+          output: arm64.json
+          exit-code: '0'
+      - name: Identify findings a Debian rebuild can fix
+        id: findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          for report in amd64.json arm64.json; do
+            jq -e '.SchemaVersion == 2 and .ArtifactType == "container_image"' "$report" >/dev/null
+            jq -r --arg report "$report" '
+              .Results[]? | .Type as $type | .Vulnerabilities[]? |
+              [$report, $type, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv
+            ' "$report"
+          done
+
+          affected_types="$(jq -rs '[.[].Results[]? | select((.Vulnerabilities // []) | length > 0) | .Type] | unique | join(",")' amd64.json arm64.json)"
+          if [[ -n "$affected_types" && "$affected_types" != "debian" ]]; then
+            echo "::error::The published image needs a dependency update outside Debian."
+            exit 1
+          fi
+          if [[ "$affected_types" == "debian" ]]; then
+            echo "debian-fix=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  rebuild-debian:
+    needs: [dependencies, published-image]
+    if: needs.published-image.result == 'success' && (needs.published-image.outputs.debian-fix == 'true' || inputs.rebuild-debian)
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-images.yml
+    with:
+      rebuild-debian: true
